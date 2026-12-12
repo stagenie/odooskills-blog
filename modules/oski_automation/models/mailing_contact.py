@@ -101,7 +101,7 @@ class MailingContact(models.Model):
         for enr in Enrollment.search([('contact_id', 'in', self.ids), ('offer_id', '!=', False)],
                                      order='id'):
             by_contact[enr.contact_id.id] = enr
-        base_url = self.get_base_url() if self else ''
+        base_url = self[:1].get_base_url() if self else ''
         for contact in self:
             enr = by_contact.get(contact.id)
             code = enr.offer_id.coupon_id.code if enr else False

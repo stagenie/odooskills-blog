@@ -511,3 +511,22 @@ class TestInterface(AutomationCase):
         self._pack(is_published=False)
         contact = self._contact('unpub@example.com')
         self.assertNotIn('Pack de test', contact.oski_welcome_prices or '')
+
+    def test_offer_sent_to_several_contacts_at_once(self):
+        """Chacun reçoit son propre code quand l'offre part à plusieurs inscrits."""
+        for email in ('lot1@example.com', 'lot2@example.com'):
+            self._contact(email)
+        self.seq._enroll_new_contacts(self.now)
+        enrs = self.Enr.search([('email', 'in', ('lot1@example.com', 'lot2@example.com'))])
+        self.assertEqual(len(enrs), 2)
+        sent = {}
+        while enrs[0].step < 4:
+            sent = self.seq._process_due(enrs[0].next_send_at)
+        mailing = sent[self._step('4_all')]
+        traces = self.env['mailing.trace'].search([('mass_mailing_id', '=', mailing.id)])
+        self.assertEqual(len(traces), 2)
+        bodies = mailing._render_field('body_html', enrs.contact_id.ids, compute_lang=False)
+        for enr in enrs:
+            other = enrs - enr
+            self.assertIn('/coupon/%s' % enr.coupon_code, bodies[enr.contact_id.id])
+            self.assertNotIn(other.coupon_code, bodies[enr.contact_id.id])
