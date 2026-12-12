@@ -530,3 +530,16 @@ class TestInterface(AutomationCase):
             other = enrs - enr
             self.assertIn('/coupon/%s' % enr.coupon_code, bodies[enr.contact_id.id])
             self.assertNotIn(other.coupon_code, bodies[enr.contact_id.id])
+
+    def test_sending_does_not_notify_the_responsible(self):
+        """Pas de « Vous avez été assigné à… » à chaque envoi automatique."""
+        self._contact('notif@example.com')
+        self.seq._enroll_new_contacts(self.now)
+        enr = self.Enr.search([('email', '=', 'notif@example.com')])
+        mailing = list(self.seq._process_due(enr.next_send_at).values())[0]
+        self.env.flush_all()
+        self.assertEqual(mailing.user_id, self.env.ref('base.user_admin'))
+        notified = self.env['mail.message'].search([
+            ('model', '=', 'mailing.mailing'), ('res_id', '=', mailing.id),
+            ('partner_ids', 'in', mailing.user_id.partner_id.ids)])
+        self.assertFalse(notified)

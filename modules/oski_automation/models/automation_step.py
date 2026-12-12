@@ -101,7 +101,8 @@ class OskiAutomationStep(models.Model):
         if not template.user_id or template.user_id == self.env.ref('base.user_root'):
             vals['user_id'] = self.env.ref('base.user_admin').id
         vals['email_from'] = seq._sender_for(template)
-        mailing = template.copy(vals)
+        # Sans notification « Vous avez été assigné à… » à chaque envoi.
+        mailing = template.with_context(mail_auto_subscribe_no_notify=True).copy(vals).with_env(self.env)
         # Après la création : le domaine est recalculé quand les listes changent.
         mailing.mailing_domain = repr([('id', 'in', contacts.ids)])
         mailing.action_send_mail(res_ids=contacts.ids)
