@@ -471,3 +471,43 @@ class TestInterface(AutomationCase):
     def test_coupon_links_are_not_fetched(self):
         title = self.env['link.tracker']._get_title_from_url('https://odooskills.com/coupon/OSK-1234?r=/shop')
         self.assertEqual(title, "Appliquer le code de bienvenue")
+
+    def test_shipped_mails_are_final_texts(self):
+        contact = self._contact('final@example.com').with_context(oski_automation_sample=True)
+        for step in self.seq.with_context(active_test=False).step_ids:
+            mailing = step.mailing_id
+            self.assertTrue(mailing.preview, step.name)
+            self.assertNotIn('BROUILLON', mailing.body_html, step.name)
+            body = mailing.with_context(oski_automation_sample=True)._render_field(
+                'body_html', contact.ids, compute_lang=False)[contact.id]
+            self.assertNotIn('<t ', body, step.name)
+            self.assertEqual(body.count('btn btn-primary'), 1, "Un seul bouton : %s" % step.name)
+            if step.day < 7:
+                # Pas de prix avant l'offre.
+                self.assertNotIn('€', body, step.name)
+
+    def _pack(self, **vals):
+        ebooks = self.env['oski.ebook'].create([
+            {'code': code, 'name': code, 'partner_category_id': self.client_cat.id}
+            for code in ('ZZ7', 'ZZ8')])
+        return self.env['product.template'].create({
+            'name': 'Pack de test (ebook)', 'type': 'service', 'is_published': True,
+            'website_sequence': -100, 'ebook_ids': [(6, 0, ebooks.ids)],
+            'oski_price_regular': 79.0, 'oski_price_launch': 59.0, **vals})
+
+    def test_prices_start_from_the_price_really_paid(self):
+        """Le code s'applique au prix du panier (59), pas au prix barré (79)."""
+        self._pack()
+        contact = self._contact('price@example.com').with_context(oski_automation_sample=True)
+        self.assertEqual(contact.oski_welcome_pack_price, '41,30\u00a0€')
+        self.assertEqual(contact.oski_welcome_pack_regular, '59\u00a0€')
+        self.assertIn('41,30', contact.oski_welcome_prices)
+        self.assertNotIn('55,30', contact.oski_welcome_prices)
+        mailing = self._step('4_all').mailing_id.with_context(oski_automation_sample=True)
+        body = mailing._render_field('body_html', contact.ids, compute_lang=False)[contact.id]
+        self.assertIn('Pack de test</td>', body, "Le tableau doit être rendu, pas échappé.")
+
+    def test_prices_ignore_unpublished_products(self):
+        self._pack(is_published=False)
+        contact = self._contact('unpub@example.com')
+        self.assertNotIn('Pack de test', contact.oski_welcome_prices or '')
