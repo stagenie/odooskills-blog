@@ -28,6 +28,13 @@ Preuves (poste de l'auteur, copie jetable de la base technique : sale_management
   demande d'autorisation search_read sur res.users acceptée, isError liste blanche, aucune suppression, l'assistant n'a pas cherché d'autre voie.
   Arguments du 1er search_read (capture) : fields name, partner_id, amount_total, currency_id, date_order ; order amount_total desc ; limit 3.
   Brouillons en base : S00002, S00001, S00005, S00003 (4, réponse -p exacte).
+- Sous-section multi-sociétés (base vs20_mcp_multico, sale_management + démo fr_FR, sociétés 1 et 2 ; utilisateurs
+  Ventes « tous les documents » assistant_ia = société 1, assistant_ia_multi = sociétés 1+2 ; odoo_mcp.py par pipe + JSON-2) :
+  mono → devis/client société 2 = [] ; post_note devis société 2 → 403 ; contact 49 (soc. 1, parent 47 soc. 2) →
+  parent_id [47, "Client Société B"], lecture 47 → [] ; filtre partner_id.phone (=, =like) sur client illisible → [] ;
+  credit_limit / total_invoiced : read, domaine, parent_id.credit_limit, order → 403 AccessError (texte cité), absents de
+  fields_get ; multi sans contexte → 3 devis (2 sociétés), allowed_company_ids [1] → 2 ; mono forçant [1,2] → 403
+  « Access to unauthorized or invalid companies. ». Détail : tools/blog/odoo20_mcp/NOTES.md (parent).
 - Repris de preuves antérieures (skill odoo-v20) : clé 19 sans portée → 401 en JSON-2 (article 281) ; module rpc auto-installé ;
   UserError → 422 ; parcours Mes préférences › Sécurité › Clés API (T1.3, 01/11/2026).
   Après approbation : claude mcp list → « odoo: python3 odoo_mcp.py - ✔ Connected ».
@@ -481,6 +488,35 @@ claude -p "Combien de devis en brouillon y a-t-il dans Odoo ? Réponds en une ph
                         de groupe d'administration.</p>
                 </div>
 
+                <h3>Et avec plusieurs sociétés ?</h3>
+                <p>Même serveur, sur une base à deux sociétés, avec deux utilisateurs techniques : l'un rattaché à la seule
+                    société A, l'autre aux deux. Trois constats.</p>
+                <ul>
+                    <li><strong>Les règles tiennent, liens et filtres compris.</strong> Pour l'utilisateur de la société A, un
+                        devis ou un client de la société B n'existe pas : <code>search_read</code> renvoie <code>[]</code>, et
+                        <code>post_note</code> sur ce devis est refusé (<code>403</code>). Filtrer des devis sur un champ de ce
+                        client (<code>partner_id.phone</code>) ne renvoie rien non plus : impossible de deviner une valeur par
+                        essais. Un champ réservé à un groupe (ici <code>credit_limit</code>, réservé à la comptabilité) est
+                        refusé en lecture, en filtre, en filtre à travers un lien (<code>parent_id.credit_limit</code>) et en
+                        tri. L'outil <code>fields</code> ne le liste même pas.</li>
+                    <li><strong>Un lien montre le nom, pas l'enregistrement.</strong> Un contact de la société A rattaché à
+                        un client de la société B renvoie <code>"parent_id": [47, "Client Société B"]</code>. C'est voulu :
+                        Odoo calcule ce nom en superutilisateur, car la visibilité d'un lien dépend des droits sur
+                        l'enregistrement lu. Lire le client 47 lui-même renvoie <code>[]</code>.</li>
+                    <li><strong>Par l'API, pas de société courante.</strong> L'interface n'affiche qu'une société à la fois ;
+                        JSON-2 non. Sans <code>allowed_company_ids</code> dans le contexte, l'utilisateur rattaché aux deux
+                        sociétés voit les devis des deux. Avec <code>"allowed_company_ids": [1]</code>, ceux de la première
+                        seulement. L'utilisateur de la seule société A qui force <code>[1, 2]</code> reçoit un
+                        <code>403</code> « Access to unauthorized or invalid companies. ».</li>
+                </ul>
+                <p>Le refus d'un champ réservé, tel que l'assistant le reçoit :</p>
+<div class="out">search_read res.partner  fields: ["name", "credit_limit"]
+HTTP 403 odoo.exceptions.AccessError : Vous ne disposez pas des droits suffisants pour accéder au champ "credit_limit" sur Contact (res.partner).
+Opération : read
+Groupes : autorisé pour les groupes 'Afficher les fonctionnalités de comptabilité - Lecture seule', 'Comptabilité / Facturation'</div>
+                <p>Pour un assistant limité à une société, le plus sûr est donc un utilisateur technique rattaché à cette
+                    seule société, plutôt qu'un utilisateur multi-sociétés dont le serveur MCP poserait le contexte.</p>
+
                 <div class="v19-box">
                     <h4>Venant de la 19</h4>
                     <p>Le serveur ne dépend que de JSON-2, qui existait déjà en 19. L'écart est du côté de la clé : en 20, la
@@ -510,6 +546,8 @@ claude -p "Combien de devis en brouillon y a-t-il dans Odoo ? Réponds en une ph
                         seuls les outils passés dans <code>--allowedTools</code> sont utilisables.</li>
                     <li>La barrière qui tient toujours : un utilisateur technique aux droits minimaux, avec une clé de portée
                         <code>rpc</code> et une date d'expiration à surveiller.</li>
+                    <li>En multi-sociétés, un utilisateur technique par périmètre : par l'API, un utilisateur rattaché à
+                        plusieurs sociétés les voit toutes si l'appel ne précise pas <code>allowed_company_ids</code>.</li>
                 </ul>
             </div>
         </div>
@@ -526,6 +564,7 @@ claude -p "Combien de devis en brouillon y a-t-il dans Odoo ? Réponds en une ph
                     Odoo 20.0 Community (PostgreSQL 16), base de démonstration avec Ventes. Code relu :</p>
                 <ul class="small">
                     <li>Odoo 20.0 : <a href="https://github.com/odoo/odoo/blob/20.0/addons/rpc/controllers/json2.py" target="_blank" rel="noopener"><code>addons/rpc/controllers/json2.py</code></a> (route <code>/json/2</code>, <code>auth='bearer'</code>, portée <code>rpc</code>) ; <code>odoo/addons/base/models/res_users.py</code> (<code>_check_expiration_date</code> : date d'expiration obligatoire hors administrateur).</li>
+                    <li>Odoo 20.0 : <code>odoo/orm/fields_relational.py</code> (<code>Many2one.convert_to_read</code> : nom du lien calculé en superutilisateur, « the visibility of a many2one field value (id and name) depends on the current record's access rights »).</li>
                     <li>Recherche de « mcp » et des modules <code>ai_*</code> dans le code Community 20.0 : aucun résultat ; module <code>ai_mcp</code> présent dans la liste des modules d'une base Enterprise 20.</li>
                     <li>Protocole MCP : transport <code>stdio</code>, méthodes <code>initialize</code>, <code>tools/list</code>, <code>tools/call</code> ; le serveur de l'article renvoie la version de protocole demandée par le client.</li>
                 </ul>
