@@ -1,0 +1,469 @@
+<!--
+Article — Failles de sécurité Odoo : vérifier son serveur et le corriger (Odoo 19 et 20)
+Blog Développement Odoo (id=2), parcours Infrastructure, article indépendant
+Auteur : BENHAMIDA Mustapha
+Date : 2026-12-26
+Slug : failles-securite-odoo-verifier-corriger
+Meta : Failles Odoo de novembre 2026 (injection SQL, XSS) : qui est concerné, comment vérifier son serveur Odoo 19 ou 20 et le corriger avec retour arrière.
+Mot-clé cible : faille sécurité odoo
+Tags : intermediaire, infrastructure, guide, community
+Temps de lecture : ~13 minutes
+Preuves (26/12/2026) : VPS de production OdooSkills (Ubuntu 24.04, 5 instances Odoo 19) passé de 19.0 ddcac4f4 (25/11) à 20195fa6 (26/12),
+  instance Odoo 20 passée de 3538ed82 (20/09) à dbaa4adb (25/12). verifier_correctifs.sh exécuté sur les 4 sources (ancien = MANQUE, nouveau = OK).
+  audit_odoo.sh exécuté sur odoo19 et oski-apps (rc=0) et sur la conf du 25/11 (3 « A CORRIGER »). Requête de contenus suspects : 0 sur 4 bases.
+  Essai sur copies locales : 0 vue KO (check_views), interface connectée OK (Playwright), dialogue de confirmation 4aafeb79 constaté.
+  Commits amont : 19.0 8eb0fdf3 (20/11), 66f3047e (06/12), d6a1b959 (07/12, « follow-up of c0f3e390 »), 4aafeb79 (18/12) ;
+  20.0 a3da6be1 (20/11), dfb936eb (06/12), 0a8eb4c7 (07/12).
+  Avis : ODOO-SA-2026-11-23, odoo.com/security-advisories (texte complet réservé aux abonnés Enterprise) ; résumés Odotify, Bluefox ;
+  PR ForgeFlow/odoo#4 (read_group groupby, 12.0), brain-tec/odoo#46077.
+-->
+
+<!-- ===== PRISM.JS ===== -->
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css"/>
+<style>
+  .o_wblog_post_page_cover h1,
+  .o_wblog_header_cover_container h1,
+  #o_wblog_post_main .o_record_cover_container h1,
+  .o_record_cover_container h1,
+  .o_wblog_post_title h1,
+  .o_wblog_post_page_cover .o_wblog_post_title,
+  .o_wblog_post_page_cover * { color: #ffffff !important; text-shadow: 0 2px 12px rgba(0,0,0,0.6); }
+
+  #o_wblog_post_main .container,
+  .o_wblog_post .container { max-width: 1140px; }
+
+  pre[class*="language-"] { border-radius: 6px; font-size: 0.82em; line-height: 1.45; margin: 1rem 0; padding: 0.9rem 1rem; max-width: 100%; overflow-x: auto; }
+  code[class*="language-"] { font-family: 'Fira Code', 'Consolas', 'Menlo', monospace; font-size: inherit; }
+  :not(pre) > code { background: #f5f2f0; color: #c7254e; padding: 2px 6px; border-radius: 3px; font-size: 0.9em; }
+
+  table.tmc { width: 100%; border-collapse: collapse; margin: 1rem 0; }
+  table.tmc th, table.tmc td { border: 1px solid #dee2e6; padding: 0.5rem 0.75rem; font-size: 0.9em; vertical-align: top; }
+  table.tmc th { background: #f6f8fa; }
+
+  .pitfall-box { background: #fff8e1; border-left: 4px solid #f59e0b; padding: 1rem 1.25rem; border-radius: 4px; margin: 1.5rem 0; }
+  .pitfall-box h4 { color: #92400e; margin-top: 0; }
+  .pitfall-box p:last-child, .pitfall-box ul { margin-bottom: 0; }
+
+  .out { background: #0f172a; color: #e2e8f0; border-radius: 6px; padding: 0.9rem 1rem; font-family: 'Fira Code','Consolas',monospace; font-size: 0.8em; line-height: 1.5; overflow-x: auto; white-space: pre; }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-bash.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-sql.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-ini.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-nginx.min.js"></script>
+
+<!-- ===== BANNIÈRE ===== -->
+<section class="s_banner pt64 pb64 bg-dark text-white">
+    <div class="container">
+        <div class="row">
+            <div class="col-lg-10 mx-auto text-center">
+                <h1 class="text-white">Failles de sécurité Odoo : vérifier son serveur et le corriger</h1>
+                <p class="lead mt-3 text-white">Fin novembre 2026, Odoo a publié deux failles graves, et des alertes circulent depuis sur les réseaux.
+                    Odoo Online et Odoo.sh ont été corrigés par l'éditeur. Un Odoo <strong>auto-hébergé</strong>, lui, reste vulnérable tant
+                    que son administrateur n'a rien fait. Cet article trie le vrai du faux, puis donne les vérifications et la correction
+                    pour <strong>Odoo 19 et Odoo 20</strong>, rejouées sur un serveur de production.</p>
+                <p class="small text-light mt-2">~14 minutes de lecture · niveau intermédiaire · parcours <strong>Infrastructure</strong></p>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- ===== CE QUE TU VAS APPRENDRE ===== -->
+<section class="s_text_block pt32 pb16">
+    <div class="container">
+        <div class="row">
+            <div class="col-lg-10 mx-auto">
+                <h2>Ce que vous allez apprendre</h2>
+                <div class="row mt-3">
+                    <div class="col-md-4">
+                        <h4>Qui est concerné</h4>
+                        <p>Les deux failles, les versions touchées, et ce qui est exagéré dans les alertes.</p>
+                    </div>
+                    <div class="col-md-4">
+                        <h4>Vérifier en 15 minutes</h4>
+                        <p>Le source contient-il les correctifs ? Le service a-t-il redémarré ? La base contient-elle du contenu piégé ?</p>
+                    </div>
+                    <div class="col-md-4">
+                        <h4>Corriger sans casser</h4>
+                        <p>Mise à jour du source avec retour arrière immédiat, essai sur une copie, puis durcissement du serveur.</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- ===== PRÉREQUIS ===== -->
+<section class="s_text_block pt16 pb16">
+    <div class="container">
+        <div class="row">
+            <div class="col-lg-10 mx-auto">
+                <div class="alert alert-info">
+                    <h4 class="alert-heading">Prérequis</h4>
+                    <ul class="mb-0">
+                        <li>Un Odoo 19 ou 20 auto-hébergé (installation depuis le source Git ou paquet), sur Ubuntu ou Debian, avec un accès <code>root</code>.</li>
+                        <li>Une sauvegarde récente de la base et du filestore, testée. Voir <a href="/blog/developpement-odoo-2/copier-prod-base-test-odoo-20-284">Copier la production vers une base de test</a>.</li>
+                        <li>Commandes et contrôles exécutés sur un serveur Ubuntu 24.04 qui héberge cinq instances Odoo 19 et une instance Odoo 20 (Community).</li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- ===== CE QUI EST VRAI ===== -->
+<section class="s_text_block pt32 pb16">
+    <div class="container">
+        <div class="row">
+            <div class="col-lg-10 mx-auto">
+                <h2>1. Ce qui a été publié, et ce qui est exagéré</h2>
+                <p>L'avis de sécurité d'Odoo du 23 novembre 2026 décrit deux failles. Son texte complet est réservé aux abonnés Enterprise ;
+                    les éléments ci-dessous viennent de son résumé public et de plusieurs partenaires qui l'ont relayé.</p>
+                <table class="tmc">
+                    <thead><tr><th></th><th>CVE-2026-130028</th><th>CVE-2026-130029</th></tr></thead>
+                    <tbody>
+                        <tr><th>Nature</th><td>Injection SQL (regroupements de <code>read_group</code>)</td><td>Script injecté et stocké (XSS) qui passe le nettoyeur HTML</td></tr>
+                        <tr><th>Versions touchées</th><td><strong>16.0 et antérieures</strong></td><td><strong>Toutes jusqu'à 20.0</strong></td></tr>
+                        <tr><th>Gravité (CVSS 3.1)</th><td>8,8</td><td>7,1</td></tr>
+                        <tr><th>Il faut</th><td>un compte connecté, même modeste</td><td>aucun compte pour le chat du site ou un courriel entrant, un simple compte portail pour le forum. Le script s'exécute quand un utilisateur ouvre le contenu, avec ses droits</td></tr>
+                        <tr><th>Correction</th><td>correctif fourni dans l'avis, pas dans les paquets ; ou migration</td><td>mise à jour du source 17.0 à 20.0 ; 16.0 : dernière révision publique ; 15.0 et avant : pas de correctif annoncé</td></tr>
+                    </tbody>
+                </table>
+                <p>Ce qui est <strong>vrai</strong> : la faille XSS touche Odoo 19 et Odoo 20, et elle ne demande aucun compte si le chat en direct est ouvert
+                    au public ou si Odoo reçoit des courriels. Un administrateur qui ouvre le mauvais message donne ses droits au script. Selon les
+                    résumés publics de l'avis, Odoo a été informé d'attaques contre des serveurs auto-hébergés.</p>
+                <p>Ce qui est <strong>exagéré</strong> ou mal compris :</p>
+                <ul>
+                    <li><strong>L'injection SQL ne concerne pas Odoo 17 à 20.</strong> Une base Odoo 19 qui affiche « vulnérable » à un contrôle SQLi est un faux positif.</li>
+                    <li><strong>« Mettre à jour » ne suffit pas toujours.</strong> Télécharger le nouveau source sans redémarrer le service laisse tourner l'ancien code.
+                        Et la mise à jour ne nettoie pas un message piégé reçu avant : il reste dangereux jusqu'à ce qu'on le retire.</li>
+                    <li><strong>Un correctif posé à la main sur une 16.0 disparaît</strong> à la prochaine mise à jour du source s'il n'est pas reporté dans votre propre branche.</li>
+                </ul>
+                <div class="pitfall-box">
+                    <h4>Un « kit de correctifs » trouvé sur un réseau social n'est pas un correctif officiel</h4>
+                    <p>Des scripts tiers circulent pour « vérifier et patcher » une instance. Certains sont sérieux, mais un script lancé en <code>root</code>
+                        sur une production peut faire bien plus que ce qu'il annonce. Lisez-le en entier avant de l'exécuter, préférez une copie de test, et
+                        retenez que pour Odoo 17 à 20, la correction officielle est simplement le source à jour. Les vérifications de cet article ne demandent
+                        rien d'autre que <code>grep</code>, <code>psql</code> et <code>curl</code>.</p>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- ===== CORRECTIFS DE DÉCEMBRE ===== -->
+<section class="s_text_block pt32 pb16">
+    <div class="container">
+        <div class="row">
+            <div class="col-lg-10 mx-auto">
+                <h2>2. Un source « de fin novembre » n'est déjà plus suffisant</h2>
+                <p>Les modifications du nettoyeur HTML sont arrivées dans les branches 19.0 et 20.0 à partir du 16 novembre
+                    (« stabilize HTML normalization »), complétées le 20 novembre, puis à nouveau en décembre, toujours dans le fichier
+                    <code>odoo/tools/mail.py</code>. Les messages de ces commits restent volontairement neutres :</p>
+                <table class="tmc">
+                    <thead><tr><th>Date</th><th>19.0</th><th>20.0</th><th>Ce que ça change</th></tr></thead>
+                    <tbody>
+                        <tr><td>20/11</td><td><code>8eb0fdf3</code></td><td><code>a3da6be1</code></td><td>Normalisation HTML durcie (suite de celle du 16/11)</td></tr>
+                        <tr><td>06/12</td><td><code>66f3047e</code></td><td><code>dfb936eb</code></td><td>Les attributs d'infobulle <code>data-tooltip-template</code> et <code>data-tooltip-info</code> sont retirés du contenu nettoyé</td></tr>
+                        <tr><td>07/12</td><td><code>d6a1b959</code></td><td><code>0a8eb4c7</code></td><td>Suite du correctif : traitement cohérent des caractères Unicode non imprimables</td></tr>
+                    </tbody>
+                </table>
+                <p>Un serveur mis à jour fin novembre a donc le premier correctif mais pas les deux compléments. C'était le cas du serveur de cet article :
+                    son source 19.0 du 25 novembre a été remonté à la tête de branche.</p>
+                <p>Une autre modification, plus visible, est arrivée le 18 décembre en 19.0 (<code>4aafeb79</code>) et en 20.0
+                    (<code>33076a60</code>) : ouvrir une adresse <code>/odoo/action-…</code> qui pointe vers une <strong>action serveur</strong>
+                    affiche maintenant une fenêtre « Server action execution » (titre parfois non traduit) qui demande de confirmer. Le commit la présente
+                    comme un correctif d'ergonomie, mais l'effet compte aussi pour la sécurité : un lien ne lance plus une action serveur au seul
+                    chargement de la page. Ce n'est pas une panne. La case « Don't ask me again for this action » mémorise le choix dans le navigateur
+                    et relance ensuite l'action sans fenêtre : réservez-la aux actions que vous lancez vous-même.</p>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- ===== VÉRIFIER ===== -->
+<section class="s_text_block pt32 pb16">
+    <div class="container">
+        <div class="row">
+            <div class="col-lg-10 mx-auto">
+                <h2>3. Vérifier son serveur</h2>
+
+                <h3 class="h4 mt-4">3.1 Le source contient-il les correctifs ?</h3>
+                <p>Les messages des commits de sécurité restent volontairement vagues, et une installation par paquet n'a pas d'historique Git.
+                    Le plus sûr est de chercher dans le fichier lui-même une ligne propre à chaque correctif :</p>
+<pre class="language-bash"><code class="language-bash">#!/usr/bin/env bash
+# verifier_correctifs.sh — lecture seule. Usage : bash verifier_correctifs.sh /chemin/vers/odoo
+SRC="${1:-/opt/odoo/odoo}"
+F="$SRC/odoo/tools/mail.py"
+[ -f "$F" ] || { echo "Fichier introuvable : $F"; exit 2; }
+ok=0
+chk() { if grep -qF -- "$2" "$F"; then echo "OK      $1"; else echo "MANQUE  $1"; ok=1; fi; }
+echo "Source : $SRC ($(grep -oE "version_info = \([^)]*\)" "$SRC/odoo/release.py" | head -1))"
+chk "correctif du 20/11 (normalisation HTML)"        '&lt;/?o:[^&lt;&gt;\n]*?&gt;'
+chk "complément du 06/12 (attributs d'infobulle)"     'unsafe_attrs'
+chk "complément du 07/12 (caractères non imprimables)" "serialized.replace('--!&gt;', '--&gt;')"
+[ $ok = 0 ] &amp;&amp; echo "=&gt; Source à jour pour ces correctifs. Vérifiez aussi que le service a redémarré depuis." || echo "=&gt; Mettre à jour le source puis redémarrer Odoo."
+exit $ok</code></pre>
+                <p>Enregistrez-le dans <code>/root/verifier_correctifs.sh</code>. Le chemin à donner est le dossier qui contient <code>odoo-bin</code> (installation Git) ou
+                    <code>/usr/lib/python3/dist-packages</code> (paquet Debian). Sur l'ancien source 19.0 de fin novembre, puis sur le nouveau :</p>
+<div class="out">Source : /opt/odoo19/odoo-20261125 (version_info = (19, 0, 0, FINAL, 0, ''))
+OK      correctif du 20/11 (normalisation HTML)
+MANQUE  complément du 06/12 (attributs d'infobulle)
+MANQUE  complément du 07/12 (caractères non imprimables)
+=&gt; Mettre à jour le source puis redémarrer Odoo.
+
+Source : /opt/odoo19/odoo (version_info = (19, 0, 0, FINAL, 0, ''))
+OK      correctif du 20/11 (normalisation HTML)
+OK      complément du 06/12 (attributs d'infobulle)
+OK      complément du 07/12 (caractères non imprimables)
+=&gt; Source à jour pour ces correctifs. Vérifiez aussi que le service a redémarré depuis.</div>
+                <p>Une instance Odoo 20 restée sur un source de septembre affiche trois <code>MANQUE</code>.</p>
+
+                <h3 class="h4 mt-4">3.2 Le service tourne-t-il vraiment sur ce source ?</h3>
+                <p>Le code Python est chargé au démarrage. Il suffit de comparer l'heure de démarrage du service à la date du fichier :</p>
+<pre class="language-bash"><code class="language-bash">systemctl show -p ActiveEnterTimestamp --value odoo
+stat -c '%z' /opt/odoo/odoo/odoo/tools/mail.py     # paquet : /usr/lib/python3/dist-packages/odoo/tools/mail.py</code></pre>
+                <p>Si le service a démarré <strong>avant</strong> la date du fichier, l'ancien code tourne encore : un redémarrage s'impose
+                    (lisez d'abord l'encadré de la partie 4 sur les mailings). <code>%z</code> donne l'heure où le fichier a été posé sur le disque,
+                    y compris pour un paquet, dont la date de modification reste celle de sa construction.</p>
+
+                <h3 class="h4 mt-4">3.3 La base contient-elle déjà du contenu piégé ?</h3>
+                <p>Les messages du chat, des fiches et des courriels entrants sont dans <code>mail_message</code>. Enregistrez cette requête,
+                    en lecture seule, dans <code>/tmp/contenu_suspect.sql</code> : elle cherche les balises et attributs actifs et les commentaires
+                    HTML malformés qu'un nettoyeur ne devrait jamais laisser passer.</p>
+<pre class="language-sql"><code class="language-sql">SELECT id, create_date, model, res_id, message_type, author_id
+FROM mail_message
+WHERE body ~* '(&lt;script|on(error|load|mouseover|focus|animationstart|toggle|begin)\s*=|javascript:|data-tooltip-(template|info)|srcdoc|&lt;iframe|&lt;object|&lt;embed|&lt;!---&gt;|&lt;!--&gt;|--!&gt;)'
+ORDER BY create_date DESC
+LIMIT 50;</code></pre>
+<pre class="language-bash"><code class="language-bash">cd /tmp &amp;&amp; sudo -u postgres psql -d prod -f /tmp/contenu_suspect.sql    # remplacez prod par votre base</code></pre>
+                <p>Si le module Forum est installé, les questions et réponses sont dans <code>forum_post</code> (colonne <code>content</code>) :
+                    relancez la même requête en remplaçant <code>mail_message</code> par <code>forum_post</code> et <code>body</code> par <code>content</code>.</p>
+                <p>Sur les quatre bases de production contrôlées, le résultat était vide. Une ligne trouvée n'est pas forcément une attaque
+                    (un modèle de courriel mal écrit, par exemple), mais chaque ligne se lit et se comprend.</p>
+                <div class="pitfall-box">
+                    <h4>N'ouvrez pas un message suspect dans Odoo</h4>
+                    <p>C'est précisément l'ouverture qui déclenche le script. Lisez le contenu en SQL
+                        (<code>SELECT id, model, res_id, left(body, 400) FROM mail_message WHERE id = …;</code>), puis, après une sauvegarde de la base,
+                        remplacez-le par un texte neutre :
+                        <code>UPDATE mail_message SET body = '&lt;p&gt;[Message retiré]&lt;/p&gt;' WHERE id = …;</code>
+                        Le message reste rattaché à sa fiche, seul son contenu disparaît.</p>
+                </div>
+                <p>Profitez-en pour lister les administrateurs, les clés API récentes et les actions serveur créées par quelqu'un d'autre que vous :
+                    un compte ou une action inconnue est le signe à chercher.</p>
+<pre class="language-sql"><code class="language-sql">-- Administrateurs actifs
+SELECT u.id, u.login, u.create_date FROM res_users u
+JOIN res_groups_users_rel r ON r.uid = u.id
+JOIN ir_model_data d ON d.model = 'res.groups' AND d.res_id = r.gid
+ AND d.module = 'base' AND d.name = 'group_system'
+WHERE u.active;
+
+-- Clés API et actions serveur « code » des 60 derniers jours
+SELECT id, user_id, name, create_date FROM res_users_apikeys WHERE create_date &gt; now() - interval '60 days';
+SELECT id, name-&gt;&gt;'en_US', create_uid, write_uid, write_date FROM ir_act_server
+WHERE state = 'code' AND write_date &gt; now() - interval '60 days';</code></pre>
+
+                <h3 class="h4 mt-4">3.4 Ce que le serveur laisse voir de l'extérieur</h3>
+<pre class="language-bash"><code class="language-bash">for p in /web/database/manager /web/database/selector /xmlrpc/2/common /jsonrpc; do
+  echo "$p $(curl -s -o /dev/null -w '%{http_code}' -A 'Mozilla/5.0' https://erp.exemple.com$p)"
+done</code></pre>
+                <p>Avec <code>list_db = False</code>, Odoo affiche encore la page du gestionnaire, avec le bandeau « The database manager has been
+                    disabled by the administrator » (code 200) : les opérations sont refusées, mais l'adresse répond. Le mieux est de la fermer dans nginx,
+                    ce qui donne un 404 :</p>
+<pre class="language-nginx"><code class="language-nginx">location ~ ^/web/database/ { return 404; }</code></pre>
+                <p>Pour <code>/xmlrpc</code> et <code>/jsonrpc</code>, recensez d'abord ce qui s'en sert dans les journaux (scripts, connecteurs)
+                    avant de les fermer, eux aussi dans nginx : ils appartiennent au même module <code>rpc</code> que l'API JSON-2
+                    (<code>/json/2</code>), que l'on garde en Odoo 19 et 20 pour les intégrations avec une clé API.</p>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- ===== CORRIGER ===== -->
+<section class="s_text_block pt32 pb16">
+    <div class="container">
+        <div class="row">
+            <div class="col-lg-10 mx-auto">
+                <h2>4. Corriger : nouveau source, retour arrière immédiat</h2>
+                <p>La méthode la plus sûre ne touche pas au source en place : on récupère la révision voulue dans un <strong>nouveau dossier daté</strong>,
+                    et le service suit un lien symbolique. Revenir en arrière = repointer le lien et redémarrer.</p>
+
+                <h3 class="h4 mt-4">4.1 Une fois pour toutes : le source derrière un lien</h3>
+                <p>Si <code>/opt/odoo/odoo</code> est encore un dossier ordinaire, renommez-le avec sa date et remplacez-le par un lien.
+                    Le fichier de configuration et le service ne changent pas, à condition que <code>addons_path</code> passe par
+                    <code>/opt/odoo/odoo</code> :</p>
+<pre class="language-bash"><code class="language-bash">grep addons_path /etc/odoo.conf          # doit contenir /opt/odoo/odoo/addons
+systemctl stop odoo
+mv /opt/odoo/odoo /opt/odoo/odoo-AAAAMMJJ    # date de ce source
+ln -s /opt/odoo/odoo-AAAAMMJJ /opt/odoo/odoo
+systemctl start odoo
+readlink -f /opt/odoo/odoo</code></pre>
+                <p>Sans cette étape, la commande <code>ln -sfn</code> plus bas créerait le lien <em>à l'intérieur</em> du dossier, sans erreur,
+                    et Odoo redémarrerait sur l'ancien code.</p>
+
+                <h3 class="h4 mt-4">4.2 Récupérer la révision</h3>
+<pre class="language-bash"><code class="language-bash">BR=19.0                                    # ou 20.0
+REV=$(git ls-remote https://github.com/odoo/odoo refs/heads/$BR | cut -f1)
+N=/opt/odoo/odoo-$(date +%Y%m%d)
+mkdir -p "$N" &amp;&amp; chown odoo:odoo "$N" &amp;&amp; cd /tmp
+sudo -u odoo git -C "$N" init -q
+sudo -u odoo git -C "$N" remote add origin https://github.com/odoo/odoo
+sudo -u odoo git -C "$N" fetch -q --depth 1 origin "$REV"
+sudo -u odoo git -C "$N" checkout -q -b "$BR" FETCH_HEAD
+bash /root/verifier_correctifs.sh "$N"      # le script de la partie 3.1</code></pre>
+                <p>Un clone d'une seule révision (<code>--depth 1</code>) prend quelques minutes, contre bien plus pour l'historique complet.
+                    Comparez aussi <code>requirements.txt</code> entre l'ancien et le nouveau source : s'il a changé, mettez à jour
+                    l'environnement Python avant la bascule.</p>
+
+                <h3 class="h4 mt-4">4.3 Essayer sur une copie, connecté</h3>
+                <p>Restaurez la base de production sur une base de test, neutralisez-la (<code>odoo-bin neutralize</code> coupe courriels sortants,
+                    tâches planifiées et paiements), lancez le nouveau source dessus et ouvrez <strong>l'interface connectée</strong> :
+                    un devis, un contact, la discussion, les réglages. Les pages publiques du site ne suffisent pas.</p>
+                <div class="pitfall-box">
+                    <h4>Les modules tiers qui héritent des gabarits JavaScript cassent en silence</h4>
+                    <p>Un module qui modifie un gabarit OWL par un <code>xpath</code> sur un texte exact (une condition <code>t-if</code>, par exemple)
+                        ne trouve plus sa cible si le cœur a changé ce texte. Le site public reste parfait, la mise à jour des modules ne signale rien,
+                        mais l'ouverture d'un devis affiche une erreur OWL. C'est arrivé sur ce serveur avec un module de chatter tiers lors d'une
+                        précédente mise à jour du source. Seul un essai connecté le révèle.</p>
+                </div>
+
+                <h3 class="h4 mt-4">4.4 Basculer, contrôler</h3>
+                <p>Avant tout redémarrage d'une production, regardez les mailings en file : au démarrage, les tâches planifiées en retard s'exécutent
+                    aussitôt, y compris un mailing dont l'heure est passée. Relisez ceux qui parlent de « demain » ou de « ce soir ».</p>
+<pre class="language-bash"><code class="language-bash">cd /tmp &amp;&amp; sudo -u postgres psql -d prod -c \
+  "SELECT id, subject, state, schedule_date FROM mailing_mailing WHERE state IN ('in_queue','sending');"
+
+ln -sfn "$N" /opt/odoo/odoo
+systemctl restart odoo
+readlink -f /opt/odoo/odoo &amp;&amp; bash /root/verifier_correctifs.sh /opt/odoo/odoo
+journalctl -u odoo --since "-2 min" | grep -E ' (ERROR|CRITICAL) '   # ou le fichier logfile de la configuration
+curl -s -o /dev/null -w '%{http_code}\n' -A 'Mozilla/5.0' https://erp.exemple.com/web/login
+
+# Retour arrière, si besoin
+ln -sfn /opt/odoo/odoo-AAAAMMJJ /opt/odoo/odoo &amp;&amp; systemctl restart odoo</code></pre>
+                <p>Une mise à jour du source corrige le code Python : un simple redémarrage suffit pour la faille XSS, sans <code>-u all</code>.
+                    Après la bascule, demandez aux utilisateurs de recharger la page avec <kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>R</kbd> : un onglet resté
+                    ouvert garde l'ancien JavaScript.</p>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- ===== DURCIR ===== -->
+<section class="s_text_block pt32 pb16">
+    <div class="container">
+        <div class="row">
+            <div class="col-lg-10 mx-auto">
+                <h2>5. Après le correctif : fermer les autres portes</h2>
+                <p>Une faille XSS donne les droits de l'utilisateur piégé. Si ces droits vont jusqu'au système, l'attaque va beaucoup plus loin. Des cas
+                    rapportés publiquement par des administrateurs enchaînent une connexion administrateur, une action serveur, puis une commande système
+                    lancée par PostgreSQL parce que le rôle de la base était super-utilisateur. Chaque maillon se coupe :</p>
+                <table class="tmc">
+                    <thead><tr><th>Point</th><th>Réglage attendu</th><th>Contrôle</th></tr></thead>
+                    <tbody>
+                        <tr><td>Rôle PostgreSQL d'Odoo (<code>db_user</code>)</td><td>non super-utilisateur</td><td><code>SELECT rolsuper FROM pg_roles WHERE rolname='odoo';</code> → <code>f</code></td></tr>
+                        <tr><td>Gestionnaire de bases</td><td><code>list_db = False</code>, mot de passe maître haché, <code>/web/database/</code> fermé dans nginx</td><td><code>/web/database/manager</code> → 404</td></tr>
+                        <tr><td>Fichier de configuration</td><td><code>root:odoo</code>, droits <code>640</code></td><td><code>stat -c %a /etc/odoo.conf</code></td></tr>
+                        <tr><td>Ports d'Odoo (8069, 8072)</td><td><code>http_interface = 127.0.0.1</code> (valeur par défaut en 20, à écrire en 19), derrière nginx</td><td><code>ss -ltn</code></td></tr>
+                        <tr><td>Administrateurs</td><td>double authentification, comptes inutiles archivés</td><td>Réglages → Utilisateurs</td></tr>
+                        <tr><td>SSH</td><td>clé seule, root sans mot de passe</td><td><code>sshd -T | grep -E 'passwordauth|permitroot'</code></td></tr>
+                        <tr><td>Paquets système</td><td>mises à jour de sécurité appliquées</td><td><code>apt update</code> puis <code>apt list --upgradable | grep -c -- -security</code> → 0</td></tr>
+                    </tbody>
+                </table>
+                <p>Avant de passer SSH en clé seule, vérifiez que votre clé est bien dans <code>~/.ssh/authorized_keys</code> du compte que vous utilisez,
+                    que personne ne se connecte par mot de passe, et gardez une session ouverte le temps de tester une nouvelle connexion :</p>
+<pre class="language-bash"><code class="language-bash">journalctl -u ssh --since "-60 days" | grep -oE "Accepted (password|publickey) for [a-z0-9_-]+" | sort | uniq -c
+printf "PermitRootLogin prohibit-password\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n" \
+  &gt; /etc/ssh/sshd_config.d/00-securite.conf
+sshd -t &amp;&amp; systemctl reload ssh
+# Échec de la nouvelle connexion ? Depuis la session restée ouverte :
+#   rm /etc/ssh/sshd_config.d/00-securite.conf &amp;&amp; systemctl reload ssh</code></pre>
+                <p>Le super-utilisateur se retire d'une commande, en remplaçant <code>odoo</code> par le <code>db_user</code> de votre configuration :
+                    <code>cd /tmp &amp;&amp; sudo -u postgres psql -c "ALTER ROLE odoo NOSUPERUSER NOCREATEROLE;"</code>. Vérifiez d'abord que toutes
+                    les tables de la base appartiennent à ce rôle, et testez une mise à jour de module sur la copie : une table appartenant à un autre rôle
+                    la ferait échouer.</p>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- ===== ET ENSUITE ===== -->
+<section class="s_text_block pt32 pb16">
+    <div class="container">
+        <div class="row">
+            <div class="col-lg-10 mx-auto">
+                <h2>Et ensuite ?</h2>
+                <p>Toutes ces vérifications tiennent dans un script d'audit en lecture seule, qui contrôle le source, la configuration, PostgreSQL,
+                    ce qui est exposé et le système, et répond « OK » ou « A CORRIGER » ligne par ligne. Il est fourni, avec une liste de contrôle à imprimer
+                    et la procédure complète de durcissement, dans le <strong>complément sécurité</strong> offert avec l'ebook
+                    <a href="/formation-deploiement-odoo-20"><strong>Déployer Odoo 20 en production</strong></a>, son édition
+                    <a href="/formation-deploiement-odoo-19">Odoo 19</a>, et les packs des trois ebooks
+                    (<a href="/pack-odoo-20">Pack Odoo 20</a> et <a href="/shop/pack-trilogie-trilogie-odoo-19-3-ebooks-8">Trilogie Odoo 19</a>). Les acheteurs le retrouvent dans leur espace client.</p>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- ===== RÉCAPITULATIF ===== -->
+<section class="s_text_block pt32 pb16">
+    <div class="container">
+        <div class="row">
+            <div class="col-lg-10 mx-auto">
+                <h2>À retenir</h2>
+                <ul>
+                    <li>La faille XSS touche <strong>Odoo 19 et 20</strong>, sans compte. L'injection SQL ne touche que la 16.0 et les versions antérieures.</li>
+                    <li>Un source de fin novembre ne suffit plus : vérifiez les <strong>trois marqueurs</strong> dans <code>odoo/tools/mail.py</code>.</li>
+                    <li>Télécharger ne corrige rien : le service doit avoir <strong>redémarré</strong> après la mise à jour.</li>
+                    <li>La mise à jour ne nettoie pas le passé : cherchez le <strong>contenu piégé</strong> déjà stocké dans <code>mail_message</code>.</li>
+                    <li>Nouveau source dans un dossier daté, un lien symbolique, un essai <strong>connecté</strong> sur une copie : le retour arrière prend dix secondes.</li>
+                    <li>Un message suspect se lit en SQL, jamais dans l'interface.</li>
+                    <li>Coupez la chaîne : rôle PostgreSQL non super-utilisateur, gestionnaire de bases fermé, double authentification, SSH par clé.</li>
+                </ul>
+                <h3 class="h5 mt-4">Sources</h3>
+                <ul class="small">
+                    <li><a href="https://www.odoo.com/security-advisories" target="_blank" rel="noopener">Odoo : avis de sécurité</a></li>
+                    <li><a href="https://odotify.com/blog/odoo-security-advisory-november-2026/" target="_blank" rel="noopener">Odotify : résumé de l'avis de novembre 2026</a></li>
+                    <li><a href="https://github.com/odoo/odoo/commit/8eb0fdf306" target="_blank" rel="noopener">odoo/odoo 19.0 : refine HTML normalization</a> ·
+                        <a href="https://github.com/odoo/odoo/commit/66f3047e81" target="_blank" rel="noopener">tooltips</a> ·
+                        <a href="https://github.com/odoo/odoo/commit/d6a1b959ce" target="_blank" rel="noopener">non-printing unicode characters</a> ·
+                        <a href="https://github.com/odoo/odoo/commit/4aafeb797c" target="_blank" rel="noopener">confirm server actions opened from the URL</a></li>
+                    <li><a href="https://github.com/odoo/odoo/commit/a3da6be152" target="_blank" rel="noopener">odoo/odoo 20.0 : refine HTML normalization</a> ·
+                        <a href="https://github.com/odoo/odoo/commit/dfb936eb08" target="_blank" rel="noopener">tooltips</a> ·
+                        <a href="https://github.com/odoo/odoo/commit/0a8eb4c7db" target="_blank" rel="noopener">non-printing unicode characters</a> ·
+                        <a href="https://github.com/odoo/odoo/commit/33076a60a4" target="_blank" rel="noopener">confirm server actions</a></li>
+                </ul>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- ===== À LIRE AUSSI ===== -->
+<section class="s_features_grid pt32 pb32">
+    <div class="container">
+        <div class="row">
+            <div class="col-lg-10 mx-auto">
+                <h3 class="text-center mb-4">À lire aussi</h3>
+                <div class="row">
+                    <div class="col-md-4 mb-3">
+                        <div class="card h-100"><div class="card-body">
+                            <h5><a href="/blog/developpement-odoo-2/securiser-odoo-production-90">Sécuriser Odoo en production</a></h5>
+                            <p class="small text-muted mb-0">Mot de passe maître, liste des bases, proxy : les réglages de base.</p>
+                        </div></div>
+                    </div>
+                    <div class="col-md-4 mb-3">
+                        <div class="card h-100"><div class="card-body">
+                            <h5><a href="/blog/developpement-odoo-2/nginx-https-odoo-20-243">Mettre Odoo 20 en HTTPS avec Nginx</a></h5>
+                            <p class="small text-muted mb-0">Odoo sur 127.0.0.1, nginx devant, certificat et HSTS.</p>
+                        </div></div>
+                    </div>
+                    <div class="col-md-4 mb-3">
+                        <div class="card h-100"><div class="card-body">
+                            <h5><a href="/blog/developpement-odoo-2/installer-odoo-20-serveur-ubuntu-242">Installer Odoo 20 sur un serveur Ubuntu</a></h5>
+                            <p class="small text-muted mb-0">L'installation native sur laquelle s'appliquent ces vérifications.</p>
+                        </div></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
